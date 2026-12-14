@@ -5,8 +5,7 @@ cmake_minimum_required(VERSION 3.14)
 project(OMSimulator)
 
 # Options to enable/disable specific components
-option(OMS_ENABLE_PIP "Enable pip component" OFF)
-option(OMS_ENABLE_LOCAL_PIP "Prepare pip package using local OMSimulator build" OFF)
+option(OMS_ENABLE_PIP "Add the targets pip_wheel and pip_install for the Python wheel" OFF)
 option(OMS_ENABLE_TESTSUITE "Enable the OMSimulator testsuite" OFF)
 option(OMS_ENABLE_COVERAGE "Instrument the OMSimulator C++ sources for code coverage" OFF)
 
@@ -81,7 +80,7 @@ add_subdirectory(doc)
 add_subdirectory(schema)
 add_subdirectory(src/OMSimulatorGui)
 
-if(OMS_ENABLE_PIP OR OMS_ENABLE_LOCAL_PIP)
+if(OMS_ENABLE_PIP)
   add_subdirectory(src/pip)
 endif()
 

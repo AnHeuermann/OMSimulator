@@ -26,7 +26,6 @@ jobs:
       matrix:
         include:
           # package: the name of the package on build.openmodelica.org.
-          # The pip package only knows one macOS package, osx.
           - arch: arm64
             runner: macos-15
             package: osx

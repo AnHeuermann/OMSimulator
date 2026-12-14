@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools", "pip", "requests"]
+requires = ["setuptools>=70.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -16,7 +16,6 @@ license-files = ["OSMC-License.txt"]
 requires-python = ">=3.10"
 
 dependencies = [
-    "requests",
     "lxml>=5.3.1"
 ]
 
@@ -41,11 +40,9 @@ Issues = "https://github.com/OpenModelica/OMSimulator/issues"
 "Release Notes" = "https://github.com/OpenModelica/OMSimulator/releases"
 Download = "https://pypi.org/project/OMSimulator/#files"
 
-[tool.setuptools]
-packages = ["OMSimulator", "OMSimulatorGui"] ## dynamically created
-zip-safe = false
+# The packages are copied from the install tree, see build_wheel.py.
+[tool.setuptools.packages.find]
+include = ["OMSimulator*", "OMSimulatorGui*"]
 
 [tool.setuptools.package-data]
-OMSimulator = ["**/*"]
-
-@OMS_PIP_CMDCLASS@
+"*" = ["**/*"]

@@ -1,0 +1,219 @@
+name: PyPI release
+
+# Builds the wheels of the OMSimulator Python package and, when started by
+# hand on master with "publish", uploads them to PyPI.
+#
+# A wheel holds the OMSimulator library of one platform, which the package
+# loads with ctypes, so its tag is py3-none-<platform>. There is no sdist:
+# building OMSimulator at install time needs a C++ toolchain and CMake.
+# MSYS2/MinGW has no wheel, because PyPI doesn't accept mingw tags.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload the wheels to PyPI (master only)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/pypi-release.yml
+      - .github/actions/test-wheel/**
+      - src/pip/**
+      - src/OMSimulatorPython/**
+      - src/OMSimulatorGui/**
+
+concurrency:
+  group: pypi-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # manylinux_2_28 (glibc 2.28: RHEL 8, Debian 10, Ubuntu 18.10 and newer).
+  # auditwheel checks that the library needs nothing outside that policy and
+  # gives the wheel its tag.
+  linux:
+    name: manylinux_2_28_x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: quay.io/pypa/manylinux_2_28_x86_64
+    env:
+      PYTHON: /opt/python/cp312-cp312/bin/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build
+        run: |
+          $PYTHON -m pip install build
+          cmake -S . -B build/ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=install/ \
+            -DOMS_ENABLE_PIP=ON \
+            -DPython_EXECUTABLE=$PYTHON
+          cmake --build build/ --parallel $(nproc) --target install
+          cmake --build build/ --target pip_wheel
+
+      - name: Repair
+        run: |
+          auditwheel show build/src/pip/dist/*.whl
+          auditwheel repair --plat manylinux_2_28_x86_64 -w wheelhouse/ build/src/pip/dist/*.whl
+
+      - uses: ./.github/actions/test-wheel
+        with:
+          python: /opt/python/cp310-cp310/bin/python
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wheel-manylinux_2_28_x86_64
+          path: wheelhouse/*.whl
+          retention-days: 14
+
+  # Visual Studio with the static C runtime: python.org's Python brings
+  # VCRUNTIME140.dll, but not MSVCP140.dll, which is missing on a clean
+  # Windows.
+  windows:
+    name: win_amd64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
+
+      - name: Build
+        run: |
+          python -m pip install build pefile
+          cmake -S . -B build/ -A x64 \
+            -DCMAKE_INSTALL_PREFIX=install/ \
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \
+            -DOMS_ENABLE_PIP=ON \
+            -DOMS_PIP_PLATFORM_TAG=win_amd64 \
+            -DPython_EXECUTABLE="${{ steps.python.outputs.python-path }}"
+          cmake --build build/ --config Release --parallel $NUMBER_OF_PROCESSORS --target install
+          cmake --build build/ --config Release --target pip_wheel
+          mkdir wheelhouse && cp build/src/pip/dist/*.whl wheelhouse/
+
+      - name: Check the DLLs the library needs
+        run: |
+          python - install/bin/OMSimulator.dll <<'EOF'
+          import re, sys, pefile
+          pe = pefile.PE(sys.argv[1])
+          dlls = sorted(entry.dll.decode() for entry in pe.DIRECTORY_ENTRY_IMPORT)
+          print(*dlls, sep='\n')
+          runtime = [dll for dll in dlls if re.match(r'(?i)(msvcp|vcruntime|concrt)', dll)]
+          if runtime:
+            sys.exit('The library needs the Visual C++ runtime: ' + ', '.join(runtime))
+          EOF
+
+      - uses: ./.github/actions/test-wheel
+        with:
+          python: ${{ steps.python.outputs.python-path }}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wheel-win_amd64
+          path: wheelhouse/*.whl
+          retention-days: 14
+
+  # delocate checks that the library needs only system libraries, has the
+  # architecture of the wheel and runs on the macOS version of its tag.
+  macos:
+    name: ${{ matrix.tag }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: '11.0'
+            tag: macosx_11_0_arm64
+          - runner: macos-15-intel
+            arch: x86_64
+            target: '10.15'
+            tag: macosx_10_15_x86_64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
+
+      - name: Build
+        run: |
+          python -m pip install build delocate
+          cmake -S . -B build/ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=install/ \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.target }} \
+            -DOMS_ENABLE_PIP=ON \
+            -DOMS_PIP_PLATFORM_TAG=${{ matrix.tag }} \
+            -DPython_EXECUTABLE="${{ steps.python.outputs.python-path }}"
+          cmake --build build/ --parallel $(sysctl -n hw.ncpu) --target install
+          cmake --build build/ --target pip_wheel
+
+      - name: Check
+        run: |
+          delocate-listdeps --all build/src/pip/dist/*.whl
+          delocate-wheel --require-archs ${{ matrix.arch }} -v -w wheelhouse/ build/src/pip/dist/*.whl
+          ls wheelhouse/
+
+      - uses: ./.github/actions/test-wheel
+        with:
+          python: ${{ steps.python.outputs.python-path }}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wheel-${{ matrix.tag }}
+          path: wheelhouse/*.whl
+          retention-days: 14
+
+  # Trusted publishing: PyPI accepts the upload from this workflow in the
+  # environment "pypi" without a token. The environment needs a review and
+  # only allows master. The upload gets attestations, so PyPI shows which run
+  # built each file.
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master'
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/OMSimulator/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          path: dist/
+          merge-multiple: true
+
+      - run: ls -l dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

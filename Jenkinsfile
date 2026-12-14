@@ -1,48 +1,19 @@
 /* OMSimulator is built and tested in GitHub Actions (.github/workflows). The
  * Jenkinsfile only publishes what those workflows built, with the credentials
- * that Jenkins holds:
- *
- * - for master, maintenance/* and tags: the packages to
- *   build.openmodelica.org/omsimulator/nightly and the documentation to
- *   openmodelica.org,
- * - the pip package to PyPI, by hand with PYPI_RELEASE.
- *
- * Pull requests do nothing here.
+ * that Jenkins holds: for master, maintenance/* and tags, the packages to
+ * build.openmodelica.org/omsimulator/nightly and the documentation to
+ * openmodelica.org. Pull requests do nothing here. The pip package goes to
+ * PyPI with .github/workflows/pypi-release.yml.
  */
 pipeline {
   agent none
   options {
     buildDiscarder(logRotator(numToKeepStr: "100", artifactNumToKeepStr: "5"))
   }
-  parameters {
-    booleanParam(name: 'PYPI_RELEASE', defaultValue: false, description: 'Only upload the pip package of this master commit to PyPI. Its binaries must already be on build.openmodelica.org.')
-  }
   stages {
-    stage('version') {
-      when {
-        expression { return params.PYPI_RELEASE }
-        beforeAgent true
-      }
-      agent {
-        label 'linux'
-      }
-      steps {
-        script {
-          // The build containers have no access to the git reference repository
-          // (/var/lib/jenkins/gitcache/OMSimulator.git), so every git command run
-          // inside them fails. Resolve the version here, outside of any
-          // container, and hand it on via version.txt / env.OMS_VERSION.
-          sh 'git fetch --tags'
-          def version = sh(returnStdout: true, script: "git describe --tags --abbrev=7 --match='v*.*' --exclude='*-dev' | sed 's/-/.post/'").trim()
-          env.OMS_VERSION = version ?: 'unknown'
-        }
-        echo "OMSimulator version: ${env.OMS_VERSION}"
-      }
-    }
-
     stage('upload') {
       when {
-        expression { return !params.PYPI_RELEASE && shouldWeUpload() }
+        expression { return shouldWeUpload() }
         beforeAgent true
       }
       parallel {
@@ -119,82 +90,7 @@ pipeline {
       }
     }
 
-    // PyPI only gets an sdist: at install time build_helpers.py downloads the
-    // binaries that the regular build of this commit put on build.openmodelica.org.
-    stage('pypi-release') {
-      when {
-        allOf {
-          not {
-            changeRequest()
-          }
-          branch 'master'
-          expression { return params.PYPI_RELEASE }
-        }
-        beforeAgent true
-      }
-      agent {
-        docker {
-          image 'docker.openmodelica.org/build-deps:ubuntu-24.04-omsimulator'
-          label 'linux'
-          alwaysPull true
-        }
-      }
-      environment {
-        HOME = "/tmp/"
-      }
-      steps {
-        writeVersionFile()
-        // Without these archives every pip install of the package would fail.
-        sh """
-          python3 - <<'EOF'
-import sys, urllib.request
-version = '${env.OMS_VERSION}'
-missing = []
-for f in ['linux-amd64/OMSimulator-linux-amd64-' + version + '.tar.gz',
-          'linux-jammy-amd64/OMSimulator-linux-jammy-amd64-' + version + '.tar.gz',
-          'win-mingw-ucrt64/OMSimulator-mingw-ucrt64-' + version + '.zip',
-          'win-msvc64/OMSimulator-win64-' + version + '.zip']:
-  try:
-    urllib.request.urlopen(urllib.request.Request('https://build.openmodelica.org/omsimulator/nightly/' + f, method='HEAD'))
-  except Exception as e:
-    missing.append(f + ': ' + str(e))
-if missing:
-  print('Missing binaries, wait for the regular master build of this commit:')
-  print(*missing, sep='; ')
-  sys.exit(1)
-print('Binaries found for ' + version)
-EOF
-        """
-        // The pip_sdist target checks for the build module at configure time,
-        // so CMake has to use the venv that has it.
-        sh '''
-          set -e
-          rm -rf pip-venv build-pip src/pip/install/dist
-          python3 -m venv pip-venv
-          pip-venv/bin/pip install build twine
-          cmake -S . -B build-pip -DOMS_ENABLE_PIP=ON -DPython_EXECUTABLE="$PWD/pip-venv/bin/python"
-          cmake --build build-pip --target pip_sdist
-          pip-venv/bin/twine check src/pip/install/dist/*
-        '''
-        archiveArtifacts artifacts: 'src/pip/install/dist/*.tar.gz', fingerprint: true
-        withCredentials([string(credentialsId: 'OMSimulator-pypi-token', variable: 'TWINE_PASSWORD')]) {
-          sh 'TWINE_USERNAME=__token__ pip-venv/bin/twine upload --non-interactive src/pip/install/dist/*'
-        }
-      }
-    }
   }
-}
-
-/* Provide the version to CMake without running git.
- * CMake prefers version.txt over `git describe`, which can't work inside the
- * build containers because the git reference repository they were cloned from
- * isn't visible there.
- */
-void writeVersionFile() {
-  if (!env.OMS_VERSION) {
-    error("env.OMS_VERSION is not set, the 'version' stage has to run before building.")
-  }
-  writeFile file: 'version.txt', text: "${env.OMS_VERSION}\n"
 }
 
 /* Download artifacts of the GitHub Actions push runs of this commit into the

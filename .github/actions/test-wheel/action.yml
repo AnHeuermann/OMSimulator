@@ -1,0 +1,25 @@
+name: Test the OMSimulator wheel
+description: >-
+  Installs the wheel from wheelhouse/ into a new venv and simulates a
+  Reference FMU with it, outside the checkout.
+inputs:
+  python:
+    description: The Python that makes the venv
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PYTHON: ${{ inputs.python }}
+      run: |
+        "$PYTHON" -m venv "$RUNNER_TEMP/venv"
+        bin="$RUNNER_TEMP/venv/bin"
+        [ -d "$bin" ] || bin="$RUNNER_TEMP/venv/Scripts"
+        "$bin/python" -m pip install wheelhouse/*.whl
+        cd "$RUNNER_TEMP"
+        "$bin/python" -m OMSimulator --version
+        # The command line returns 0 even when the simulation logs errors.
+        "$bin/python" -m OMSimulator "$GITHUB_WORKSPACE/testsuite/tests/resources/BouncingBall3.fmu" 2>&1 | tee simulation.log
+        ! grep -q '^error' simulation.log
+        test -s BouncingBall3_res.mat
